@@ -1815,6 +1815,11 @@ export const OrderList: React.FC<OrderListProps> = ({
                               {displayStatusDate(order.dispatchDate)}
                             </div>
                           )}
+                          {order.status === 'PARTIALLY_DISPATCHED' && displayStatusDate(order.dispatchDate) && (
+                            <div className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
+                              {displayStatusDate(order.dispatchDate)}
+                            </div>
+                          )}
                           {order.status === 'DELIVERED' && displayStatusDate(order.actualDeliveryDate) && (
                             <div className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200">
                               {displayStatusDate(order.actualDeliveryDate)}
@@ -2027,6 +2032,11 @@ export const OrderList: React.FC<OrderListProps> = ({
                       CANCELLED-vs-value rule so the two screens always agree. */}
                   <div className="flex flex-col items-end gap-1 shrink-0">
                     <StatusBadge status={order.status} type="order" compact />
+                    {order.status === 'PARTIALLY_DISPATCHED' && displayStatusDate(order.dispatchDate) && (
+                      <div className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
+                        {displayStatusDate(order.dispatchDate)}
+                      </div>
+                    )}
                     {order.status === 'CANCELLED' ? (
                       <span className="text-[11px] font-bold text-rose-600">CANCELLED</span>
                     ) : (
