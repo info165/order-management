@@ -2355,6 +2355,62 @@ export async function addShipment(
   return { order: updatedOrder, shipment };
 }
 
+// Corrects the docket number / box count already recorded on ONE shipment
+// (fixing a typo after the fact) - NOT a new shipment and NOT a status
+// change, so no timeline entry or agent notification is raised for it.
+// Only that one shipment's two fields inside shipments[] are touched; if
+// it's the most recent shipment, the top-level docketNumber/numberOfBoxes
+// mirror is refreshed too so every other screen that reads "the"
+// docket/boxes for the order (which always mirrors the latest shipment)
+// stays in sync.
+export async function editShipmentDetails(
+  orderId: string,
+  shipmentId: string,
+  corrections: { docketNumber: string; numberOfBoxes: string },
+  user: UserProfile
+): Promise<Order> {
+  if (user.role === 'AGENT') {
+    throw new Error('Partners cannot edit shipment details.');
+  }
+
+  const order = memoryOrders.find(o => o.orderId === orderId);
+  if (!order) throw new Error('Order not found');
+
+  const shipments = order.shipments || [];
+  const idx = shipments.findIndex(s => s.shipmentId === shipmentId);
+  if (idx === -1) throw new Error('Shipment not found on this order.');
+
+  const docketNumber = corrections.docketNumber.trim();
+  const numberOfBoxes = String(corrections.numberOfBoxes ?? '').trim() || '1';
+  if (!docketNumber) {
+    throw new Error('Docket / tracking number cannot be empty.');
+  }
+
+  const updatedShipments = shipments.map((s, i) =>
+    i === idx ? { ...s, docketNumber, numberOfBoxes } : s
+  );
+
+  const isLatestShipment = idx === shipments.length - 1;
+  const updates: Partial<Order> = { shipments: updatedShipments };
+  if (isLatestShipment) {
+    updates.docketNumber = docketNumber;
+    updates.numberOfBoxes = numberOfBoxes;
+  }
+
+  const updatedOrder = await updateOrder(orderId, updates, user);
+
+  await writeActivityLog({
+    userId: user.userId,
+    userName: user.name,
+    action: 'DISPATCH_UPDATED',
+    entityType: 'DISPATCH',
+    entityId: orderId,
+    newValue: `Shipment #${shipments[idx].shipmentNo} corrected - Docket: ${docketNumber}, Boxes: ${numberOfBoxes}`
+  });
+
+  return updatedOrder;
+}
+
 // Marks ONE shipment of a multi-shipment order as delivered (its own date,
 // receiver, remarks - independent of any other shipment on the same order).
 // Only marks the WHOLE order Delivered once every shipment is accounted for

@@ -71,6 +71,7 @@ import {
   updateDispatch,
   markDelivered,
   addShipment,
+  editShipmentDetails,
   addShipmentDelivery,
   updateOrder,
   updateOrderSchoolDetails,
@@ -787,6 +788,48 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   const handleOpenAddShipment = () => {
     resetShipmentForm();
     setShowAddShipmentForm(true);
+  };
+
+  // Correcting the docket number / box count already saved on one shipment
+  // (e.g. a typo) - separate from the "Add a Shipment" flow above, which
+  // always creates a brand new shipment entry instead.
+  const [editingShipmentId, setEditingShipmentId] = useState<string | null>(null);
+  const [editDocketNumber, setEditDocketNumber] = useState('');
+  const [editNumberOfBoxes, setEditNumberOfBoxes] = useState('');
+  const [isSavingShipmentEdit, setIsSavingShipmentEdit] = useState(false);
+
+  const handleOpenEditShipment = (s: ShipmentRecord) => {
+    setEditingShipmentId(s.shipmentId);
+    setEditDocketNumber(s.docketNumber || '');
+    setEditNumberOfBoxes(s.numberOfBoxes || '1');
+  };
+
+  const handleCancelEditShipment = () => {
+    setEditingShipmentId(null);
+  };
+
+  const handleSaveShipmentEdit = async (shipmentId: string) => {
+    if (!editDocketNumber.trim()) {
+      alert('Please provide the docket / tracking number.');
+      return;
+    }
+    setIsSavingShipmentEdit(true);
+    try {
+      const updated = await editShipmentDetails(
+        order.orderId,
+        shipmentId,
+        { docketNumber: editDocketNumber, numberOfBoxes: editNumberOfBoxes },
+        currentUser
+      );
+      setActiveOrder(updated);
+      setEditingShipmentId(null);
+      await loadData();
+      onOrderUpdated(updated);
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setIsSavingShipmentEdit(false);
+    }
   };
 
   const handleAddShipment = async (isFinal: boolean) => {
@@ -2912,34 +2955,92 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                           const podDoc = documents.find(d => d.shipmentId === s.shipmentId && d.quickVaultCategory === 'podCopy');
                           const deliveryOpen = shipmentDeliveryForm?.shipmentId === s.shipmentId;
                           const delivered = s.deliveryStatusForShipment === 'Delivered';
+                          const isEditingThis = editingShipmentId === s.shipmentId;
                           return (
                             <div key={s.shipmentId} className="bg-slate-50/70 border border-slate-200 rounded-xl p-3.5 space-y-2.5 text-xs">
                               <div className="flex items-center justify-between">
                                 <span className="font-bold text-slate-900">
                                   Shipment #{s.shipmentNo}{s.isFinal ? ' (Final)' : ''}
                                 </span>
-                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${delivered ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-purple-50 text-purple-700 border-purple-200'}`}>
-                                  {delivered ? 'Delivered' : 'In Transit'}
-                                </span>
-                              </div>
-                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                                <div>
-                                  <span className="text-slate-400 block text-[10px]">Courier</span>
-                                  <span className="font-semibold text-slate-800">{s.courierName}</span>
-                                </div>
-                                <div>
-                                  <span className="text-slate-400 block text-[10px]">Docket</span>
-                                  <TrackingLink courierName={s.courierName} docketNumber={s.docketNumber} />
-                                </div>
-                                <div>
-                                  <span className="text-slate-400 block text-[10px]">Boxes</span>
-                                  <span className="font-semibold text-slate-800">{s.numberOfBoxes}</span>
-                                </div>
-                                <div>
-                                  <span className="text-slate-400 block text-[10px]">Dispatched</span>
-                                  <span className="font-mono text-slate-700">{s.dispatchDate}</span>
+                                <div className="flex items-center gap-2">
+                                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${delivered ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-purple-50 text-purple-700 border-purple-200'}`}>
+                                    {delivered ? 'Delivered' : 'In Transit'}
+                                  </span>
+                                  {!isAgent && !isEditingThis && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenEditShipment(s)}
+                                      title="Correct docket number / box count"
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-gradient-to-br from-purple-600 to-purple-700 hover:from-purple-500 hover:to-purple-600 text-white text-[10.5px] font-bold shadow-sm shadow-purple-700/30 ring-1 ring-purple-800/20 transition-all"
+                                    >
+                                      <Edit2 className="w-3 h-3" />
+                                      <span>Edit</span>
+                                    </button>
+                                  )}
                                 </div>
                               </div>
+                              {isEditingThis ? (
+                                <div className="bg-white border border-amber-300 rounded-lg p-2.5 space-y-2">
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <div>
+                                      <label className="text-slate-500 block text-[10px] font-semibold mb-0.5">Docket / Tracking No.</label>
+                                      <input
+                                        type="text"
+                                        value={editDocketNumber}
+                                        onChange={(e) => setEditDocketNumber(e.target.value)}
+                                        className="w-full px-2 py-1 rounded-md border border-slate-300 font-medium text-slate-900 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="text-slate-500 block text-[10px] font-semibold mb-0.5">Number of Boxes</label>
+                                      <input
+                                        type="number"
+                                        min="1"
+                                        value={editNumberOfBoxes}
+                                        onChange={(e) => setEditNumberOfBoxes(e.target.value)}
+                                        className="w-full px-2 py-1 rounded-md border border-slate-300 font-medium text-slate-900 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                      />
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center justify-end gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={handleCancelEditShipment}
+                                      disabled={isSavingShipmentEdit}
+                                      className="px-3 py-1 rounded-md border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 disabled:opacity-50"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSaveShipmentEdit(s.shipmentId)}
+                                      disabled={isSavingShipmentEdit}
+                                      className="px-3 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold disabled:opacity-50"
+                                    >
+                                      {isSavingShipmentEdit ? 'Saving...' : 'Save'}
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                  <div>
+                                    <span className="text-slate-400 block text-[10px]">Courier</span>
+                                    <span className="font-semibold text-slate-800">{s.courierName}</span>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-400 block text-[10px]">Docket</span>
+                                    <TrackingLink courierName={s.courierName} docketNumber={s.docketNumber} />
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-400 block text-[10px]">Boxes</span>
+                                    <span className="font-semibold text-slate-800">{s.numberOfBoxes}</span>
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-400 block text-[10px]">Dispatched</span>
+                                    <span className="font-mono text-slate-700">{s.dispatchDate}</span>
+                                  </div>
+                                </div>
+                              )}
 
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                 {/* CN / LR Copy tile - same visual pattern as the order-level
