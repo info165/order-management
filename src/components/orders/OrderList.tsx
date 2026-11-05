@@ -523,8 +523,12 @@ export const OrderList: React.FC<OrderListProps> = ({
         return false;
       }
 
-      // Column: Payment Statuses multi-select
-      if (isPaymentFiltered && !colSelectedPaymentStatuses.includes(o.paymentStatus)) {
+      // Column: Payment Statuses multi-select. Cancelled orders are excluded
+      // here regardless of which payment status they still carry (e.g. a
+      // cancelled order that was never paid keeps paymentStatus
+      // PAYMENT_PENDING) - nothing is actually owed on a cancelled order, so
+      // it shouldn't surface under a payment-status filter.
+      if (isPaymentFiltered && (o.status === 'CANCELLED' || !colSelectedPaymentStatuses.includes(o.paymentStatus))) {
         return false;
       }
 
