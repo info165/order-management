@@ -1,5 +1,16 @@
 import type { Order } from '../types';
 import { toDateInputValue } from './dateInput';
+import { formatINR } from '../components/common/CurrencyFormatter';
+
+// Full legal names for the Payment Pending message - the order only stores
+// the short code (FIPL/TTPL/ARKAY/VIGNAN), same codes COMPANY_MAILBOXES in
+// emailMessage.ts keys off.
+const COMPANY_FULL_NAMES: Record<string, string> = {
+  FIPL: 'Funscholar Innovations Pvt Ltd',
+  TTPL: 'Torquev Technologies Pvt Ltd',
+  ARKAY: 'Arkay Enterprises',
+  VIGNAN: 'Vignan Learning Solutions'
+};
 
 // Turns whatever is stored as a school's phone into a WhatsApp-ready number
 // (country code + 10-digit Indian mobile, digits only), or null when there's
@@ -122,16 +133,41 @@ export function buildDeliveredMessage(order: Order, options: { forEmail?: boolea
 export function buildPaymentPendingMessage(order: Order): string {
   const contract = contractOf(order);
   const deliveredOn = clean(order.actualDeliveryDate);
+
+  // Same item-line rules as the Dispatched message (a quantity of 1 isn't
+  // shown, a single item isn't numbered), so the two read consistently.
+  let itemLines = '';
+  if (Array.isArray(order.items) && order.items.length > 0) {
+    const many = order.items.length > 1;
+    itemLines = order.items
+      .map((it, i) => {
+        const qty = Number(it.quantity);
+        const qtyText = qty > 1 ? ` – ${clean(it.quantity)} nos.` : '';
+        return `${many ? `${i + 1}. ` : ''}${clean(it.productName)}${qtyText}`;
+      })
+      .join('\n');
+  } else {
+    itemLines = clean(order.category);
+  }
+
+  const companyCode = clean(order.company).toUpperCase();
+  const companyName = COMPANY_FULL_NAMES[companyCode] || clean(order.company);
+
   const blocks: string[] = [
     'Dear Sir/Madam,',
     'This is to inform you that the goods' +
       (contract ? ` against *GeM Contract No. ${contract}*` : '') +
       ' have been successfully delivered' +
       (deliveredOn ? ` on *${displayDate(deliveredOn)}*` : '') +
-      '.',
-    'Kindly update us regarding the payment status at your earliest convenience.',
-    'Once the payment has been processed, we request you to kindly share a screenshot of the payment confirmation for our records.'
+      '.'
   ];
+  if (itemLines) blocks.push(`*Items:*\n${itemLines}`);
+  const orderDetails: string[] = [];
+  if (Number.isFinite(order.orderValue)) orderDetails.push(`*Order Value:* ${formatINR(order.orderValue)}`);
+  if (companyName) orderDetails.push(`*Company:* ${companyName}`);
+  if (orderDetails.length) blocks.push(orderDetails.join('\n'));
+  blocks.push('Kindly update us regarding the payment status at your earliest convenience.');
+  blocks.push('Once the payment has been processed, we request you to kindly share a screenshot of the payment confirmation for our records.');
   return blocks.join('\n\n');
 }
 

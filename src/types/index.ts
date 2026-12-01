@@ -494,12 +494,29 @@ export interface AuditLog {
   ipAddress?: string;
 }
 
+// A free-text internal note manually typed against one order (e.g. a phone
+// call summary, a reminder, context for a teammate) - kept in its own
+// collection rather than on the Order document itself, same reason
+// dispatches/deliveries/documents are separate: it can never bloat or risk
+// the order's own record, and several notes can accumulate on one order
+// without ever approaching Firestore's 1 MiB/document limit.
+export interface OrderNote {
+  noteId: string;
+  orderId: string;
+  text: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export interface ActivityLog {
   logId: string;
   userId: string;
   userName: string;
   action: string;
-  entityType: 'ORDER' | 'PAYMENT' | 'DISPATCH' | 'DOCUMENT' | 'USER' | 'AGENT' | 'SCHOOL' | 'INVENTORY' | 'CATALOGUE' | 'VENDOR' | 'PURCHASE_ORDER';
+  entityType: 'ORDER' | 'PAYMENT' | 'DISPATCH' | 'DOCUMENT' | 'USER' | 'AGENT' | 'SCHOOL' | 'INVENTORY' | 'CATALOGUE' | 'VENDOR' | 'PURCHASE_ORDER' | 'SCHOOL_LEAD' | 'ORDER_NOTE';
   entityId: string;
   previousValue?: string;
   newValue?: string;
@@ -517,6 +534,50 @@ export interface OrderStatusHistoryItem {
   changedAt: string;
   comment?: string;
   visibleToAgent: boolean;
+}
+
+// ----------------------------------------------------
+// SCHOOL DATABASE (Sales Pipeline) - a cold-calling target list imported
+// from region-wise JNV/KV contact-list PDFs, kept completely separate from
+// the SCHOOLS MASTER above (which only ever holds schools that have
+// actually placed an order). Nothing here is linked to Orders/Payments/
+// Dispatch in any way - it's purely a CRM-style tracker for outreach.
+// ----------------------------------------------------
+export type SchoolLeadType = 'JNV' | 'KV';
+export type LeadContactStatus = 'NOT_CONTACTED' | 'CONTACTED';
+export type LeadInterestStatus = 'UNKNOWN' | 'INTERESTED' | 'NOT_INTERESTED';
+
+export interface SchoolLead {
+  leadId: string;
+  schoolName: string;
+  schoolType: SchoolLeadType;
+  region: string; // e.g. "Guwahati", "Silchar", "Agra" - whatever the source PDF was named for
+  state: string;
+  district?: string;
+  principalName?: string;
+  contactNumber?: string;
+  email?: string;
+  // Manually filled in by whoever is working the pipeline - everything
+  // below this line is editable from the card; everything above comes
+  // from the source PDF import and is never touched by a card edit.
+  contactStatus: LeadContactStatus;
+  interestStatus: LeadInterestStatus;
+  notes?: string;
+  agentName?: string;
+  // Which Partner (if any) this lead is shared with - set only by Admin/Ops
+  // via the bulk "Assign to Partner" action. The assigned partner can then
+  // see this one lead (and only this one) in their own portal, and can edit
+  // contactStatus/interestStatus/notes/agentName on it - nothing else.
+  assignedAgentId?: string;
+  assignedAgentName?: string;
+  // Admin/Ops-only - never sent to, or editable by, a Partner. Kept
+  // completely separate from `notes` (which the assigned partner can both
+  // read and write) so Super Admin always has a private place to jot
+  // something down that the partner will never see.
+  internalNotes?: string;
+  createdAt: string;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface SystemSettings {

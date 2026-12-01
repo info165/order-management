@@ -7,6 +7,7 @@ import { OrderDetailModal } from './components/orders/OrderDetailModal';
 import { NewOrderModal } from './components/orders/NewOrderModal';
 import { ImportModal } from './components/orders/ImportModal';
 import { SchoolManager } from './components/schools/SchoolManager';
+import { SchoolDatabasePage } from './components/schools/SchoolDatabasePage';
 import { AgentManager } from './components/agents/AgentManager';
 import { ProductManager } from './components/products/ProductManager';
 import { ReportsView } from './components/reports/ReportsView';
@@ -551,6 +552,11 @@ function MainApp() {
               currentUser={currentUser}
               onSelectOrder={handleSelectOrder}
             />
+          )}
+
+          {/* School Database - Sales Pipeline (from 3-dots menu) - Super Admin only */}
+          {activeSection === 'schoolDatabase' && isSuperAdmin && (
+            <SchoolDatabasePage currentUser={currentUser} />
           )}
 
           {/* Agent Directory (from 3-dots menu) */}

@@ -1,14 +1,18 @@
 import type { Order } from '../types';
 import type { NumericFilterValue } from '../components/orders/ColumnFilterPopover';
+import { normalizeStateKey } from './orderFilterOptions';
 
 export interface OrderFilterState {
   searchQuery: string;
   selectedFY: string;
   overdueDelivery: boolean;
   overduePayment: boolean;
+  activeOrders: boolean;
+  completedOrders: boolean;
   todayStr: string;
   contractSearch: string;
   schools: string[];
+  states: string[];
   categories: string[];
   agents: string[];
   companies: string[];
@@ -19,7 +23,7 @@ export interface OrderFilterState {
   isAgentView: boolean;
 }
 
-export type FilterColumn = 'school' | 'category' | 'agent' | 'company' | 'status' | 'dispatch' | 'payment';
+export type FilterColumn = 'school' | 'state' | 'category' | 'agent' | 'company' | 'status' | 'dispatch' | 'payment';
 
 // The same rules the Orders Registry table applies (its "Core Filtering
 // Pipeline"), kept in step with it, so a column's filter list can show only
@@ -66,6 +70,12 @@ export function orderPassesFilters(o: Order, f: OrderFilterState, skip?: FilterC
     if (!isOverdue) return false;
   }
 
+  // Active Orders: delivered, payment still strictly pending (not
+  // partially paid). Completed Orders: delivered and fully paid. Mutually
+  // exclusive in the UI, but each is checked independently here regardless.
+  if (f.activeOrders && !(o.status === 'DELIVERED' && o.paymentStatus === 'PAYMENT_PENDING')) return false;
+  if (f.completedOrders && !(o.status === 'DELIVERED' && o.paymentStatus === 'PAID')) return false;
+
   if (f.contractSearch.trim().length > 0) {
     const term = f.contractSearch.toLowerCase().trim();
     const contractStr = (o.contractNumber || o.purchaseOrderNumber || o.orderNumber || '').toLowerCase();
@@ -74,6 +84,7 @@ export function orderPassesFilters(o: Order, f: OrderFilterState, skip?: FilterC
   }
 
   if (skip !== 'school' && f.schools.length > 0 && !f.schools.includes(o.schoolName)) return false;
+  if (skip !== 'state' && f.states.length > 0 && !f.states.includes(o.state ? normalizeStateKey(o.state) : '')) return false;
   if (skip !== 'category' && f.categories.length > 0 && !f.categories.includes(o.category)) return false;
   if (skip !== 'agent' && !f.isAgentView && f.agents.length > 0 && !f.agents.includes(o.agentId || 'AGT-DIRECT')) return false;
   if (skip !== 'company' && f.companies.length > 0 && !f.companies.includes(o.company || 'FIPL')) return false;

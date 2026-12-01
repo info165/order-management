@@ -15,7 +15,9 @@ import {
   UserCheck,
   Check,
   CheckCheck,
-  Tag
+  Tag,
+  StickyNote,
+  Download
 } from 'lucide-react';
 import { Order, OrderStatus, PaymentStatus, DispatchStatus, UserProfile, Agent, School } from '../../types';
 import { CurrencyFormatter } from '../common/CurrencyFormatter';
@@ -23,9 +25,10 @@ import { StatusBadge } from '../common/StatusBadge';
 import { TrackingLink } from '../common/TrackingLink';
 import { WhatsAppButton } from '../common/WhatsAppButton';
 import { EmailButton } from '../common/EmailButton';
+import { OrderNotesModal } from './OrderNotesModal';
 import { getDisplaySerialNo } from '../../utils/orderDisplay';
 import { toDateInputValue } from '../../utils/dateInput';
-import { exportOrdersToExcel } from '../../services/importExportService';
+import { exportOrdersToExcel, exportFilteredOrdersToExcel } from '../../services/importExportService';
 import { getAgents, bulkUpdateOrderAgent, subscribeToRealtimeCommissionPayments, isCommissionPaymentPaid, subscribeToRealtimeSchools, softDeleteOrder, getOrderIdsWithTds } from '../../services/dataService';
 import { ColumnFilterPopover, NumericFilterValue } from './ColumnFilterPopover';
 import { CheckboxFilterDropdown } from './CheckboxFilterDropdown';
@@ -36,7 +39,9 @@ import {
   categoryOptionsFrom,
   companyOptionsFrom,
   keepSelectedVisible,
-  schoolOptionsFrom
+  schoolOptionsFrom,
+  stateOptionsFrom,
+  normalizeStateKey
 } from '../../utils/orderFilterOptions';
 import { orderPassesFilters, type FilterColumn, type OrderFilterState } from '../../utils/orderFiltering';
 import { useColumnResize } from './useColumnResize';
@@ -146,6 +151,10 @@ export const OrderList: React.FC<OrderListProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [filterOverdueDelivery, setFilterOverdueDelivery] = useState(false);
   const [filterOverduePayment, setFilterOverduePayment] = useState(false);
+  // Active Orders (delivered, payment strictly pending) / Completed Orders
+  // (delivered and fully paid) - mutually exclusive quick toggles.
+  const [filterActiveOrders, setFilterActiveOrders] = useState(false);
+  const [filterCompletedOrders, setFilterCompletedOrders] = useState(false);
   // Defaults to the current financial year, not "All", so opening the
   // registry lands you on this year's orders rather than every year mixed
   // together. "All FY" is still one click away in the dropdown.
@@ -154,6 +163,7 @@ export const OrderList: React.FC<OrderListProps> = ({
   // Excel / Google Sheets Column Filters state
   const [colContractSearch, setColContractSearch] = useState('');
   const [colSelectedSchools, setColSelectedSchools] = useState<string[]>([]);
+  const [colSelectedStates, setColSelectedStates] = useState<string[]>([]);
   const [colSelectedCategories, setColSelectedCategories] = useState<string[]>([]);
   const [colSelectedAgents, setColSelectedAgents] = useState<string[]>([]);
   const [colValueFilter, setColValueFilter] = useState<NumericFilterValue>({ mode: 'ANY' });
@@ -180,6 +190,8 @@ export const OrderList: React.FC<OrderListProps> = ({
   const [batchTargetStatus, setBatchTargetStatus] = useState<OrderStatus>('READY_FOR_DISPATCH');
   // Combined payment (admins only): one payment covering 2+ selected orders.
   const [showCombinedPayment, setShowCombinedPayment] = useState(false);
+  // Notes button in the Action column - which order's notes panel is open, if any.
+  const [notesOrder, setNotesOrder] = useState<Order | null>(null);
 
   const canManageOrders = !isAgent && (isAdmin || currentUser.role === 'DATA_ENTRY_OPERATOR' || currentUser.role === 'ACCOUNTS' || currentUser.role === 'DISPATCH');
   // Matches the database's actual create permission (firestore.rules' isAdminOrOps()):
@@ -285,9 +297,12 @@ export const OrderList: React.FC<OrderListProps> = ({
     selectedFY,
     overdueDelivery: filterOverdueDelivery,
     overduePayment: filterOverduePayment,
+    activeOrders: filterActiveOrders,
+    completedOrders: filterCompletedOrders,
     todayStr,
     contractSearch: colContractSearch,
     schools: colSelectedSchools,
+    states: colSelectedStates,
     categories: colSelectedCategories,
     agents: colSelectedAgents,
     companies: colSelectedCompanies,
@@ -297,12 +312,14 @@ export const OrderList: React.FC<OrderListProps> = ({
     valueFilter: colValueFilter,
     isAgentView: isAgent
   }), [
-    searchQuery, selectedFY, filterOverdueDelivery, filterOverduePayment, todayStr, colContractSearch,
-    colSelectedSchools, colSelectedCategories, colSelectedAgents, colSelectedCompanies,
+    searchQuery, selectedFY, filterOverdueDelivery, filterOverduePayment, filterActiveOrders, filterCompletedOrders,
+    todayStr, colContractSearch,
+    colSelectedSchools, colSelectedStates, colSelectedCategories, colSelectedAgents, colSelectedCompanies,
     colSelectedStatuses, colSelectedDispatchStatuses, colSelectedPaymentStatuses, colValueFilter, isAgent
   ]);
   const scopeFor = (column: FilterColumn) => orders.filter(o => orderPassesFilters(o, filterState, column));
   const schoolScope = useMemo(() => scopeFor('school'), [orders, filterState]);
+  const stateScope = useMemo(() => scopeFor('state'), [orders, filterState]);
   const categoryScope = useMemo(() => scopeFor('category'), [orders, filterState]);
   const agentScope = useMemo(() => scopeFor('agent'), [orders, filterState]);
   const companyScope = useMemo(() => scopeFor('company'), [orders, filterState]);
@@ -314,6 +331,11 @@ export const OrderList: React.FC<OrderListProps> = ({
   const schoolOptions = useMemo(
     () => keepSelectedVisible(schoolOptionsFrom(schoolScope), colSelectedSchools),
     [schoolScope, colSelectedSchools]
+  );
+
+  const stateOptions = useMemo(
+    () => keepSelectedVisible(stateOptionsFrom(stateScope), colSelectedStates),
+    [stateScope, colSelectedStates]
   );
 
   const categoryOptions = useMemo(
@@ -340,6 +362,7 @@ export const OrderList: React.FC<OrderListProps> = ({
       { value: 'PO_RECEIVED', label: 'PO Received' },
       { value: 'PROCESSING', label: 'Processing' },
       { value: 'READY_FOR_DISPATCH', label: 'Ready for Dispatch' },
+      { value: 'PARTIALLY_DISPATCHED', label: 'Partial Dispatch' },
       { value: 'DISPATCHED', label: 'Dispatched' },
       { value: 'DELIVERED', label: 'Delivered' },
       { value: 'CLOSED', label: 'Closed' },
@@ -391,6 +414,7 @@ export const OrderList: React.FC<OrderListProps> = ({
   // Filter Active States for Badges
   const isContractFiltered = colContractSearch.trim().length > 0;
   const isSchoolFiltered = colSelectedSchools.length > 0;
+  const isStateFiltered = colSelectedStates.length > 0;
   const isCategoryFiltered = colSelectedCategories.length > 0;
   const isAgentFiltered = colSelectedAgents.length > 0;
   const isValueFiltered = colValueFilter.mode !== 'ANY';
@@ -403,9 +427,12 @@ export const OrderList: React.FC<OrderListProps> = ({
     searchQuery.trim() !== '' ||
     filterOverdueDelivery ||
     filterOverduePayment ||
+    filterActiveOrders ||
+    filterCompletedOrders ||
     selectedFY !== 'ALL' ||
     isContractFiltered ||
     isSchoolFiltered ||
+    isStateFiltered ||
     isCategoryFiltered ||
     isAgentFiltered ||
     isValueFiltered ||
@@ -414,14 +441,39 @@ export const OrderList: React.FC<OrderListProps> = ({
     isDispatchFiltered ||
     isPaymentFiltered;
 
+  // How many distinct filters are active right now - drives the
+  // auto-appearing "Download Excel" button below (read-only; just counts
+  // existing filter flags, touches nothing in the database).
+  const activeFilterCount = [
+    searchQuery.trim() !== '',
+    selectedFY !== 'ALL',
+    filterOverdueDelivery,
+    filterOverduePayment,
+    filterActiveOrders,
+    filterCompletedOrders,
+    isContractFiltered,
+    isSchoolFiltered,
+    isStateFiltered,
+    isCategoryFiltered,
+    isAgentFiltered,
+    isValueFiltered,
+    isCompanyFiltered,
+    isStatusFiltered,
+    isDispatchFiltered,
+    isPaymentFiltered
+  ].filter(Boolean).length;
+
   // Clear all filters
   const handleResetAllFilters = () => {
     setSearchQuery('');
     setFilterOverdueDelivery(false);
     setFilterOverduePayment(false);
+    setFilterActiveOrders(false);
+    setFilterCompletedOrders(false);
     setSelectedFY('ALL');
     setColContractSearch('');
     setColSelectedSchools([]);
+    setColSelectedStates([]);
     setColSelectedCategories([]);
     setColSelectedAgents([]);
     setColValueFilter({ mode: 'ANY' });
@@ -483,6 +535,16 @@ export const OrderList: React.FC<OrderListProps> = ({
         if (!isOverdue) return false;
       }
 
+      // Active Orders: delivered, payment strictly pending
+      if (filterActiveOrders && !(o.status === 'DELIVERED' && o.paymentStatus === 'PAYMENT_PENDING')) {
+        return false;
+      }
+
+      // Completed Orders: delivered and fully paid
+      if (filterCompletedOrders && !(o.status === 'DELIVERED' && o.paymentStatus === 'PAID')) {
+        return false;
+      }
+
       // Column: Contract text search
       if (isContractFiltered) {
         const term = colContractSearch.toLowerCase().trim();
@@ -495,6 +557,13 @@ export const OrderList: React.FC<OrderListProps> = ({
 
       // Column: Schools multi-select
       if (isSchoolFiltered && !colSelectedSchools.includes(o.schoolName)) {
+        return false;
+      }
+
+      // Column: State multi-select - compared after the same case/spacing
+      // normalization the State dropdown's own options are built from, so
+      // "Assam"/"ASSAM"/"assam" are treated as the one state they are.
+      if (isStateFiltered && !colSelectedStates.includes(o.state ? normalizeStateKey(o.state) : '')) {
         return false;
       }
 
@@ -553,11 +622,15 @@ export const OrderList: React.FC<OrderListProps> = ({
     selectedFY,
     filterOverdueDelivery,
     filterOverduePayment,
+    filterActiveOrders,
+    filterCompletedOrders,
     todayStr,
     isContractFiltered,
     colContractSearch,
     isSchoolFiltered,
     colSelectedSchools,
+    isStateFiltered,
+    colSelectedStates,
     isCategoryFiltered,
     colSelectedCategories,
     isAgentFiltered,
@@ -762,6 +835,15 @@ export const OrderList: React.FC<OrderListProps> = ({
     exportOrdersToExcel(exportData, `GovSchool_Orders_${new Date().toISOString().split('T')[0]}.xlsx`);
   };
 
+  // Downloads exactly what's on screen after the active filters - always
+  // sortedOrders, deliberately ignoring any row selection (that's a
+  // separate, independent action from "Export Selected" above), so this
+  // button's behaviour never depends on whether a checkbox happens to be
+  // ticked elsewhere on the page.
+  const handleExportFilteredExcel = () => {
+    exportFilteredOrdersToExcel(sortedOrders, `Funscholar_Orders_${new Date().toISOString().split('T')[0]}.xlsx`);
+  };
+
   // Day-first display for a status-table date (dispatch, delivery, ...),
   // tolerant of the mixed formats orders were imported with (matches the
   // WhatsApp/email message wording).
@@ -935,6 +1017,19 @@ export const OrderList: React.FC<OrderListProps> = ({
               />
             </div>
 
+            {/* Quick State selector */}
+            <div className="flex items-center gap-1 text-slate-600">
+              <span className="text-[11px] font-medium text-slate-400">State:</span>
+              <CheckboxFilterDropdown
+                allLabel="States"
+                noun={{ one: 'state', many: 'states' }}
+                options={stateOptions}
+                selectedValues={colSelectedStates}
+                onChange={setColSelectedStates}
+                maxTriggerWidthClass="max-w-[160px]"
+              />
+            </div>
+
             {/* Quick Status selector */}
             <div className="flex items-center gap-1 text-slate-600">
               <span className="text-[11px] font-medium text-slate-400">Status:</span>
@@ -959,41 +1054,39 @@ export const OrderList: React.FC<OrderListProps> = ({
               </select>
             </div>
 
-            {/* Overdue toggles + the two tick legends below are all about
-                columns (Dispatch & Courier, Value/GeM Invoice) that only
-                exist in the desktop table - hidden on mobile, where the
-                simplified card list doesn't show those columns at all, so
-                there'd be nothing for them to explain or filter there.
-                "contents" keeps every child laid out exactly as before in
-                this same flex-wrap row once sm: kicks in. */}
+            {/* Active Orders / Completed Orders - delivered but payment still
+                pending vs. delivered and fully paid. A dropdown instead of
+                two separate buttons since the two are mutually exclusive
+                anyway - only one can be on at a time - and this takes up
+                far less space in the bar. */}
+            <div className="flex items-center gap-1 text-slate-600">
+              <span className="text-[11px] font-medium text-slate-400">Orders:</span>
+              <select
+                value={filterActiveOrders ? 'ACTIVE' : filterCompletedOrders ? 'COMPLETED' : 'ALL'}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFilterActiveOrders(val === 'ACTIVE');
+                  setFilterCompletedOrders(val === 'COMPLETED');
+                }}
+                className="px-2 py-1 rounded border border-slate-200 bg-white text-slate-800 text-xs font-medium focus:outline-none"
+              >
+                <option value="ALL">All Orders (Clear)</option>
+                <option value="ACTIVE">Active Orders</option>
+                <option value="COMPLETED">Completed Orders</option>
+              </select>
+            </div>
+
+            {/* The two tick legends below are about columns (Dispatch &
+                Courier, Value/GeM Invoice) that only exist in the desktop
+                table - hidden on mobile, where the simplified card list
+                doesn't show those columns at all, so there'd be nothing for
+                them to explain there. "contents" keeps every child laid out
+                exactly as before in this same flex-wrap row once sm: kicks
+                in. (The Overdue Delivery/Payment toggle buttons that used to
+                sit here were removed on request; filterOverdueDelivery/
+                filterOverduePayment stay in place, just permanently false
+                now with no UI control left to turn them on.) */}
             <div className="hidden sm:contents">
-              {/* Overdue quick toggles */}
-              <button
-                type="button"
-                onClick={() => setFilterOverdueDelivery(!filterOverdueDelivery)}
-                className={`px-2 py-1 rounded border transition-colors flex items-center gap-1 text-xs ${
-                  filterOverdueDelivery
-                    ? 'bg-rose-100 text-rose-800 border-rose-300 font-semibold'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                }`}
-              >
-                <AlertCircle className="w-3 h-3 text-rose-600" />
-                <span>Overdue Delivery</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setFilterOverduePayment(!filterOverduePayment)}
-                className={`px-2 py-1 rounded border transition-colors flex items-center gap-1 text-xs ${
-                  filterOverduePayment
-                    ? 'bg-amber-100 text-amber-900 border-amber-300 font-semibold'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                }`}
-              >
-                <AlertCircle className="w-3 h-3 text-amber-600" />
-                <span>Overdue Payment</span>
-              </button>
-
               {/* Dispatch & Courier tick legend - explains the CN/POD status
                   marks shown in that column, using the exact same icon +
                   color styling as the table so it reads as one system. */}
@@ -1044,6 +1137,23 @@ export const OrderList: React.FC<OrderListProps> = ({
                 filterOverduePayment ? 'Overdue Payment' : null,
                 selectedFY !== 'ALL' ? 'FY' : null
               ].filter(Boolean).length})</span>
+            </button>
+          )}
+
+          {/* Auto-appears once 2+ filters are active - downloads exactly
+              the filtered rows currently on screen as an Excel file.
+              Read-only: reuses the same export function the existing
+              "Export Selected" button already uses, just always on the
+              filtered view instead of the row selection. */}
+          {activeFilterCount >= 2 && (
+            <button
+              type="button"
+              onClick={handleExportFilteredExcel}
+              title={`Download the ${sortedOrders.length} filtered order(s) as an Excel file`}
+              className="inline-flex items-center gap-1.5 text-white bg-gradient-to-br from-emerald-500 to-emerald-700 hover:from-emerald-400 hover:to-emerald-600 ring-1 ring-emerald-800/25 shadow-sm shadow-emerald-600/30 hover:shadow-md hover:shadow-emerald-600/40 hover:-translate-y-px active:translate-y-0 px-3 py-1.5 rounded-lg text-xs font-bold transition-all duration-150"
+            >
+              <Download className="w-3.5 h-3.5 drop-shadow-sm" />
+              <span>Download Excel ({sortedOrders.length})</span>
             </button>
           )}
         </div>
@@ -1907,6 +2017,16 @@ export const OrderList: React.FC<OrderListProps> = ({
                               hasTds={tdsOrderIds.has(order.orderId)}
                             />
                           )}
+                          {!isAgent && (
+                            <button
+                              type="button"
+                              onClick={() => setNotesOrder(order)}
+                              title="Notes"
+                              className="inline-flex items-center justify-center w-6 h-6 shrink-0 rounded-md text-white bg-gradient-to-br from-[#FFC04D] to-[#D98C1F] ring-1 ring-amber-700/25 shadow-sm shadow-amber-600/30 hover:from-[#FFB32E] hover:to-[#C47B12] hover:shadow-md hover:shadow-amber-600/40 hover:-translate-y-px active:translate-y-0 transition-all duration-150 cursor-pointer"
+                            >
+                              <StickyNote className="w-3.5 h-3.5 drop-shadow-sm" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1916,6 +2036,10 @@ export const OrderList: React.FC<OrderListProps> = ({
             </tbody>
           </table>
         </div>
+
+        {notesOrder && (
+          <OrderNotesModal order={notesOrder} currentUser={currentUser} onClose={() => setNotesOrder(null)} />
+        )}
 
         {/* Excel / Google Sheets Spreadsheet Footer Bar */}
         <div className="px-4 py-2.5 bg-slate-50/95 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs text-slate-600 select-none">

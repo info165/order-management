@@ -25,8 +25,11 @@ import {
   Vendor,
   PurchaseOrder,
   StockMovement,
-  MovementReason
+  MovementReason,
+  SchoolLead,
+  OrderNote
 } from '../types';
+import { SCHOOL_LEADS_SEED, SchoolLeadSeedInput } from '../data/schoolLeadsSeed';
 import {
   INITIAL_ORDERS,
   INITIAL_SCHOOLS,
@@ -90,7 +93,8 @@ const STORAGE_KEYS = {
   CATALOGUES: 'govschool_catalogues_v3',
   VENDORS: 'govschool_vendors_v3',
   PURCHASE_ORDERS: 'govschool_purchase_orders_v3',
-  STOCK_MOVEMENTS: 'govschool_stock_movements_v3'
+  STOCK_MOVEMENTS: 'govschool_stock_movements_v3',
+  SCHOOL_LEADS: 'govschool_school_leads_v1'
 };
 
 // Immediately purge stale mock cache and oversized data URLs from previous sessions
@@ -260,6 +264,9 @@ let memoryAgents: Agent[] = loadStorage(STORAGE_KEYS.AGENTS, INITIAL_AGENTS);
 let memoryProducts: Product[] = loadStorage(STORAGE_KEYS.PRODUCTS, INITIAL_PRODUCTS);
 let memorySettings: SystemSettings = loadStorage(STORAGE_KEYS.SETTINGS, INITIAL_SETTINGS);
 let deletedUserIds: string[] = loadStorage(STORAGE_KEYS.DELETED_USERS, []);
+// Starts empty (never from a seed array) - only getSchoolLeads()/the
+// realtime subscription ever populate this from the database itself.
+let memorySchoolLeads: SchoolLead[] = loadStorage(STORAGE_KEYS.SCHOOL_LEADS, []);
 
 export function normalizeMaterial(m: any): Material {
   if (!m) return m;
@@ -4788,7 +4795,19 @@ export function subscribeToRealtimeCommissionPayments(onUpdate: (payments: Commi
           const p = docSnap.data() as CommissionPayment;
           if (p && p.commissionPaymentId) payments.push(p);
         });
-        payments.sort((a, b) => new Date(b.paymentDate).getTime() - new Date(a.paymentDate).getTime());
+        // A DRAFT deliberately has no paymentDate yet (nothing's been paid),
+        // so sorting strictly by paymentDate left it with an Invalid Date
+        // (NaN) that broke the comparison - it never reliably landed at the
+        // top when saved. Falling back to createdAt only for the records
+        // that lack a paymentDate (real payments keep sorting by
+        // paymentDate exactly as before) fixes that: a freshly saved draft
+        // has the newest createdAt, so it now sorts to the top as expected.
+        const sortKey = (p: CommissionPayment) => {
+          const raw = p.paymentDate || p.createdAt;
+          const t = new Date(raw).getTime();
+          return Number.isFinite(t) ? t : 0;
+        };
+        payments.sort((a, b) => sortKey(b) - sortKey(a));
         onUpdate(payments);
       },
       (err) => {
@@ -6132,3 +6151,344 @@ export async function purgeDummyInventoryTestData(user?: UserProfile): Promise<{
 }
 
 
+
+// ----------------------------------------------------
+// SCHOOL DATABASE (Sales Pipeline) - completely separate from the SCHOOLS
+// MASTER collection above. These are cold-calling targets imported from
+// region PDFs, never linked to Orders/Payments/Dispatch.
+// ----------------------------------------------------
+
+// `forAgentId` scopes the query to just that partner's assigned leads. This
+// isn't an optimization - it's required for the listener to work at all for
+// a Partner: the Firestore rule only lets an Agent read a lead whose
+// assignedAgentId matches them, which is a per-document condition, so an
+// unconstrained collection listener (fine for Super Admin, who can read
+// everything unconditionally) gets rejected outright with permission-denied
+// for an Agent. Adding the matching `where` clause is what lets Firestore
+// prove the query can only return documents that Agent is allowed to see.
+export function subscribeToRealtimeSchoolLeads(onUpdate: (leads: SchoolLead[]) => void, forAgentId?: string): () => void {
+  onUpdate([...memorySchoolLeads]);
+  try {
+    const target = forAgentId
+      ? query(collection(db, 'schoolLeads'), where('assignedAgentId', '==', forAgentId))
+      : collection(db, 'schoolLeads');
+    const unsubscribe = onSnapshot(
+      target,
+      (snapshot) => {
+        const remote: SchoolLead[] = [];
+        snapshot.forEach((docSnap) => {
+          const l = docSnap.data() as SchoolLead;
+          if (l && l.leadId) remote.push(l);
+        });
+        memorySchoolLeads = remote;
+        saveStorage(STORAGE_KEYS.SCHOOL_LEADS, memorySchoolLeads);
+        onUpdate([...memorySchoolLeads]);
+      },
+      (err) => {
+        console.warn('Real-time school leads listener notice:', err);
+      }
+    );
+    return unsubscribe;
+  } catch (err) {
+    console.warn('Could not establish real-time school leads listener:', err);
+    return () => {};
+  }
+}
+
+export async function getSchoolLeads(): Promise<SchoolLead[]> {
+  try {
+    const snap = await getDocs(collection(db, 'schoolLeads'));
+    const remote: SchoolLead[] = [];
+    snap.forEach(d => {
+      const l = d.data() as SchoolLead;
+      if (l && l.leadId) remote.push(l);
+    });
+    memorySchoolLeads = remote;
+    saveStorage(STORAGE_KEYS.SCHOOL_LEADS, memorySchoolLeads);
+  } catch (e) {
+    // Local fallback
+  }
+  return [...memorySchoolLeads];
+}
+
+function slugifyLeadId(region: string, schoolType: string, schoolName: string): string {
+  const slug = (s: string) => s.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return `LEAD-${slug(region)}-${slug(schoolType)}-${slug(schoolName)}`;
+}
+
+// Only touches the four pipeline fields a card's own form edits - the
+// school's identity fields (name/type/region/state/district/principal/
+// contact/email) came from the PDF import and are never written here, so a
+// card edit can never corrupt the source data.
+export async function updateSchoolLead(
+  leadId: string,
+  updates: Partial<Pick<SchoolLead, 'contactStatus' | 'interestStatus' | 'notes' | 'agentName'>>,
+  user: UserProfile
+): Promise<SchoolLead> {
+  const idx = memorySchoolLeads.findIndex(l => l.leadId === leadId);
+  if (idx === -1) throw new Error('School lead not found.');
+
+  // A Partner may only ever touch a lead explicitly assigned to them - the
+  // Firestore rule enforces this server-side too (both the assignment check
+  // and the four-field allow-list), so this is a friendly client-side guard
+  // on top, not the only thing standing in the way.
+  if (user.role === 'AGENT' && memorySchoolLeads[idx].assignedAgentId !== user.agentId) {
+    throw new Error('This school has not been assigned to you.');
+  }
+
+  const now = new Date().toISOString();
+  const updated: SchoolLead = {
+    ...memorySchoolLeads[idx],
+    ...updates,
+    updatedAt: now,
+    updatedBy: user.name
+  };
+  memorySchoolLeads[idx] = updated;
+  saveStorage(STORAGE_KEYS.SCHOOL_LEADS, memorySchoolLeads);
+
+  await syncDocToFirestoreOrThrow('schoolLeads', leadId, {
+    ...updates,
+    updatedAt: now,
+    updatedBy: user.name
+  });
+
+  return updated;
+}
+
+// Admin/Ops-only private notes, kept on a completely separate field from
+// `notes` above so a Partner a lead is shared with can never see or touch
+// this - enforced both here (role check) and server-side (the Firestore
+// rule's Partner update only allows the four pipeline fields, not this one).
+export async function updateSchoolLeadInternalNotes(
+  leadId: string,
+  internalNotes: string,
+  user: UserProfile
+): Promise<SchoolLead> {
+  if (user.role === 'AGENT') {
+    throw new Error('Partners cannot view or edit internal notes.');
+  }
+  const idx = memorySchoolLeads.findIndex(l => l.leadId === leadId);
+  if (idx === -1) throw new Error('School lead not found.');
+
+  const now = new Date().toISOString();
+  const updated: SchoolLead = {
+    ...memorySchoolLeads[idx],
+    internalNotes,
+    updatedAt: now,
+    updatedBy: user.name
+  };
+  memorySchoolLeads[idx] = updated;
+  saveStorage(STORAGE_KEYS.SCHOOL_LEADS, memorySchoolLeads);
+
+  await syncDocToFirestoreOrThrow('schoolLeads', leadId, {
+    internalNotes,
+    updatedAt: now,
+    updatedBy: user.name
+  });
+
+  return updated;
+}
+
+// Shares the selected leads with one Partner (or clears the assignment when
+// agent is null - "Unassign"). Admin/Ops only. One atomic batch write - the
+// selected leads either all update together or none do, so a page refresh
+// mid-click can never leave half the selection assigned and half not. Only
+// ever touches assignedAgentId/assignedAgentName - deliberately leaves the
+// existing free-text `agentName` field alone (that's a separate, independent
+// "who's actually calling" note anyone can edit; overwriting it here would
+// silently clobber something someone may have already typed in).
+export async function assignSchoolLeads(
+  leadIds: string[],
+  agent: { agentId: string; agentName: string } | null,
+  user: UserProfile
+): Promise<void> {
+  if (user.role === 'AGENT' || user.role === 'ACCOUNTS' || user.role === 'DISPATCH') {
+    throw new Error('Only Admin/Ops can assign school leads.');
+  }
+  if (!leadIds || leadIds.length === 0) return;
+
+  const now = new Date().toISOString();
+  const batch = writeBatch(db);
+  for (const leadId of leadIds) {
+    const ref = doc(db, 'schoolLeads', leadId);
+    // Built manually (not run through cleanFirestorePayload) because that
+    // helper would treat the deleteField() sentinels below as plain objects
+    // with no own properties and flatten them away - exactly the mistake
+    // the commission-payment edit functions above already avoid the same way.
+    batch.update(ref, {
+      assignedAgentId: agent ? agent.agentId : deleteField(),
+      assignedAgentName: agent ? agent.agentName : deleteField(),
+      updatedAt: now,
+      updatedBy: user.name
+    });
+  }
+  await batch.commit();
+
+  memorySchoolLeads = memorySchoolLeads.map(l =>
+    leadIds.includes(l.leadId)
+      ? {
+          ...l,
+          assignedAgentId: agent ? agent.agentId : undefined,
+          assignedAgentName: agent ? agent.agentName : undefined,
+          updatedAt: now,
+          updatedBy: user.name
+        }
+      : l
+  );
+  saveStorage(STORAGE_KEYS.SCHOOL_LEADS, memorySchoolLeads);
+
+  await writeActivityLog({
+    userId: user.userId,
+    userName: user.name,
+    action: agent ? 'SCHOOL_LEADS_ASSIGNED' : 'SCHOOL_LEADS_UNASSIGNED',
+    entityType: 'SCHOOL_LEAD',
+    entityId: 'BULK_ASSIGN',
+    newValue: agent
+      ? `Assigned ${leadIds.length} school(s) to ${agent.agentName}`
+      : `Unassigned ${leadIds.length} school(s)`
+  });
+}
+
+// One-time (but safely repeatable) bulk import from the hardcoded PDF-derived
+// starter list. Admin/Ops only. Uses createDocIfAbsent for every single
+// school, so running this again (e.g. after a new region is added to the
+// seed file) can only ever ADD brand-new schools - it can NEVER overwrite a
+// card someone has already filled in, and never touches any other
+// collection. Nothing calls this automatically; it only runs when triggered
+// from the School Database page's own "Import / Sync" button.
+export async function importSchoolLeads(
+  user: UserProfile,
+  leads: SchoolLeadSeedInput[] = SCHOOL_LEADS_SEED
+): Promise<{ added: number; alreadyPresent: number; total: number }> {
+  if (user.role === 'AGENT' || user.role === 'ACCOUNTS' || user.role === 'DISPATCH') {
+    throw new Error('Only Admin/Ops can import the School Database.');
+  }
+
+  const now = new Date().toISOString();
+  let added = 0;
+  let alreadyPresent = 0;
+
+  for (const input of leads) {
+    const leadId = slugifyLeadId(input.region, input.schoolType, input.schoolName);
+    const candidate: SchoolLead = {
+      leadId,
+      schoolName: input.schoolName,
+      schoolType: input.schoolType,
+      region: input.region,
+      state: input.state,
+      district: input.district,
+      principalName: input.principalName,
+      contactNumber: input.contactNumber,
+      email: input.email,
+      contactStatus: 'NOT_CONTACTED',
+      interestStatus: 'UNKNOWN',
+      createdAt: now
+    };
+    try {
+      const result = await createDocIfAbsent('schoolLeads', leadId, candidate);
+      if (result.created) {
+        added++;
+        memorySchoolLeads.push(candidate);
+      } else {
+        alreadyPresent++;
+      }
+    } catch (err) {
+      console.warn(`Could not import school lead ${leadId}:`, err);
+    }
+  }
+
+  saveStorage(STORAGE_KEYS.SCHOOL_LEADS, memorySchoolLeads);
+
+  await writeActivityLog({
+    userId: user.userId,
+    userName: user.name,
+    action: 'SCHOOL_LEADS_IMPORTED',
+    entityType: 'SCHOOL_LEAD',
+    entityId: 'BULK_IMPORT',
+    newValue: `Added ${added} new school(s), ${alreadyPresent} already existed`
+  });
+
+  return { added, alreadyPresent, total: leads.length };
+}
+
+// ----------------------------------------------------
+// ORDER NOTES - free-text internal notes against one order. See the
+// OrderNote type comment for why this is its own collection rather than a
+// field on the order itself. Loaded on demand (only when a note panel is
+// actually opened for one order), not cached as a standing memory array
+// the way orders/schools/leads are - there's no list screen that shows
+// every note across every order at once, so there's nothing to cache for.
+// ----------------------------------------------------
+
+export async function getOrderNotes(orderId: string): Promise<OrderNote[]> {
+  const snap = await getDocs(query(collection(db, 'orderNotes'), where('orderId', '==', orderId)));
+  const notes = snap.docs.map(d => d.data() as OrderNote);
+  // Sorted client-side (newest first) rather than via orderBy() in the
+  // query above, so this never needs a composite Firestore index just to
+  // read a handful of notes for one order.
+  return notes.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+}
+
+export async function addOrderNote(orderId: string, text: string, user: UserProfile): Promise<OrderNote> {
+  if (user.role === 'AGENT') {
+    throw new Error('Partners cannot add order notes.');
+  }
+  const trimmed = text.trim();
+  if (!trimmed) {
+    throw new Error('Note cannot be empty.');
+  }
+  const now = new Date().toISOString();
+  const note: OrderNote = {
+    noteId: `NOTE-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    orderId,
+    text: trimmed,
+    createdBy: user.userId,
+    createdByName: user.name,
+    createdAt: now
+  };
+  await syncDocToFirestoreOrThrow('orderNotes', note.noteId, note);
+
+  await writeActivityLog({
+    userId: user.userId,
+    userName: user.name,
+    action: 'ORDER_NOTE_ADDED',
+    entityType: 'ORDER_NOTE',
+    entityId: orderId,
+    newValue: trimmed
+  });
+
+  return note;
+}
+
+export async function updateOrderNote(noteId: string, text: string, user: UserProfile): Promise<void> {
+  if (user.role === 'AGENT') {
+    throw new Error('Partners cannot edit order notes.');
+  }
+  const trimmed = text.trim();
+  if (!trimmed) {
+    throw new Error('Note cannot be empty.');
+  }
+  await syncDocToFirestoreOrThrow('orderNotes', noteId, {
+    text: trimmed,
+    updatedAt: new Date().toISOString(),
+    updatedBy: user.name
+  });
+}
+
+export async function deleteOrderNote(noteId: string, orderId: string, user: UserProfile): Promise<void> {
+  if (user.role !== 'SUPER_ADMIN' && user.role !== 'ADMIN' && user.role !== 'DATA_ENTRY_OPERATOR') {
+    throw new Error('Only Admin/Ops can delete an order note.');
+  }
+  const ok = await deleteDocFromFirestore('orderNotes', noteId);
+  if (!ok) {
+    throw new Error('Could not delete the note. Please try again.');
+  }
+
+  await writeActivityLog({
+    userId: user.userId,
+    userName: user.name,
+    action: 'ORDER_NOTE_DELETED',
+    entityType: 'ORDER_NOTE',
+    entityId: orderId
+  });
+}

@@ -293,6 +293,36 @@ export function exportOrdersToExcel(orders: Order[], fileName = 'Government_Scho
   XLSX.writeFile(workbook, fileName);
 }
 
+// A slimmer export than exportOrdersToExcel() above - only the columns the
+// Order Registry's own filtered view is about, for the "Download Excel"
+// button that appears once 2+ filters are active. Deliberately a separate
+// function so the fuller export (used by "Export Selected") is never
+// touched by this.
+export function exportFilteredOrdersToExcel(orders: Order[], fileName = 'Funscholar_Orders.xlsx'): void {
+  const data = orders.map((o, idx) => ({
+    'SL NO.': idx + 1,
+    'CONTRACT NUMBER': o.contractNumber || o.orderNumber || o.purchaseOrderNumber || 'N/A',
+    'SCHOOL NAME': o.schoolName,
+    'CATEGORY': o.category,
+    'PARTNER': o.agentName || 'In-House / Direct',
+    'VALUE (₹)': o.orderValue,
+    'COMPANY': o.company || 'N/A',
+    'STATUS': o.status,
+    'DISPATCH & COURIER': [o.courierName, o.docketNumber].filter(Boolean).join(' - ') || 'N/A',
+    'PAYMENT': o.paymentStatus
+  }));
+
+  const worksheet = XLSX.utils.json_to_sheet(data);
+  const colWidths = Object.keys(data[0] || {}).map(key => ({
+    wch: Math.max(key.length, 14)
+  }));
+  worksheet['!cols'] = colWidths;
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Orders');
+  XLSX.writeFile(workbook, fileName);
+}
+
 export function exportOrdersToCSV(orders: Order[], fileName = 'Government_School_Orders.csv'): void {
   const data = orders.map((o, idx) => ({
     'SL NO.': idx + 1,

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Building2,
   TrendingUp,
@@ -16,18 +16,38 @@ import {
   AlertCircle,
   PackageCheck,
   CalendarDays,
-  Tag
+  Tag,
+  Target,
+  PhoneCall,
+  PhoneOff,
+  ThumbsUp,
+  ThumbsDown,
+  HelpCircle,
+  X,
+  StickyNote,
+  UserCheck
 } from 'lucide-react';
-import { Order, UserProfile, School } from '../../types';
+import { Order, UserProfile, School, SchoolLead, LeadContactStatus, LeadInterestStatus } from '../../types';
 import { CurrencyFormatter } from '../common/CurrencyFormatter';
 import { TrackingLink } from '../common/TrackingLink';
 import { StatusBadge } from '../common/StatusBadge';
+import { subscribeToRealtimeSchoolLeads, updateSchoolLead } from '../../services/dataService';
 import {
   countByFinancialYear,
   filterByFinancialYear,
   latestFinancialYear,
   listFinancialYears
 } from '../../utils/financialYearFilter';
+
+const LEAD_CONTACT_LABEL: Record<LeadContactStatus, string> = {
+  NOT_CONTACTED: 'Not Contacted',
+  CONTACTED: 'Contacted'
+};
+const LEAD_INTEREST_LABEL: Record<LeadInterestStatus, string> = {
+  UNKNOWN: 'Unknown',
+  INTERESTED: 'Interested',
+  NOT_INTERESTED: 'Not Interested'
+};
 
 interface AgentPortalViewProps {
   orders: Order[];
@@ -43,7 +63,61 @@ export const AgentPortalView: React.FC<AgentPortalViewProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
-  const [activeTab, setActiveTab] = useState<'orders' | 'schools' | 'commissions'>('orders');
+  const [activeTab, setActiveTab] = useState<'orders' | 'schools' | 'leads' | 'commissions'>('orders');
+
+  // School Database leads shared with THIS partner only. The query itself is
+  // scoped to this agentId (required - see subscribeToRealtimeSchoolLeads's
+  // own comment: an unscoped listener gets rejected outright by the
+  // Firestore rule for a Partner, not silently filtered). The client-side
+  // filter below is kept as a second, independent check rather than trusting
+  // the subscription's contents outright.
+  const [assignedLeads, setAssignedLeads] = useState<SchoolLead[]>([]);
+  useEffect(() => {
+    const unsubscribe = subscribeToRealtimeSchoolLeads((data) => {
+      setAssignedLeads(data.filter(l => l.assignedAgentId && l.assignedAgentId === currentUser.agentId));
+    }, currentUser.agentId);
+    return unsubscribe;
+  }, [currentUser.agentId]);
+
+  const [selectedLead, setSelectedLead] = useState<SchoolLead | null>(null);
+  const [editContactStatus, setEditContactStatus] = useState<LeadContactStatus>('NOT_CONTACTED');
+  const [editInterestStatus, setEditInterestStatus] = useState<LeadInterestStatus>('UNKNOWN');
+  const [editNotes, setEditNotes] = useState('');
+  const [editAgentName, setEditAgentName] = useState('');
+  const [isSavingLead, setIsSavingLead] = useState(false);
+  const [leadSaveError, setLeadSaveError] = useState<string | null>(null);
+
+  const openLead = (lead: SchoolLead) => {
+    setSelectedLead(lead);
+    setEditContactStatus(lead.contactStatus);
+    setEditInterestStatus(lead.interestStatus);
+    setEditNotes(lead.notes || '');
+    setEditAgentName(lead.agentName || '');
+    setLeadSaveError(null);
+  };
+
+  const handleSaveLead = async () => {
+    if (!selectedLead) return;
+    setIsSavingLead(true);
+    setLeadSaveError(null);
+    try {
+      await updateSchoolLead(
+        selectedLead.leadId,
+        {
+          contactStatus: editContactStatus,
+          interestStatus: editInterestStatus,
+          notes: editNotes.trim() || undefined,
+          agentName: editAgentName.trim() || undefined
+        },
+        currentUser
+      );
+      setSelectedLead(null);
+    } catch (err: any) {
+      setLeadSaveError(err.message || 'Could not save. Please try again.');
+    } finally {
+      setIsSavingLead(false);
+    }
+  };
 
   // Filter orders strictly for this agent
   const agentOrders = useMemo(() => {
@@ -261,6 +335,19 @@ export const AgentPortalView: React.FC<AgentPortalViewProps> = ({
             >
               My Schools Directory ({mySchools.length})
             </button>
+            {assignedLeads.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('leads')}
+                className={`pb-3 px-2 font-bold text-xs border-b-2 transition-all cursor-pointer ${
+                  activeTab === 'leads'
+                    ? 'border-amber-500 text-amber-800'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                School Leads ({assignedLeads.length})
+              </button>
+            )}
           </div>
 
           <span className="text-[11px] font-mono text-slate-500 pb-3 hidden sm:inline">
@@ -656,7 +743,247 @@ export const AgentPortalView: React.FC<AgentPortalViewProps> = ({
             </div>
           </div>
         )}
+
+        {/* TAB 3: SCHOOL LEADS - shared with you by Super Admin / Admin from
+            the School Database (Sales Pipeline). Only ever shows the exact
+            schools assigned to you - never the rest of that database. */}
+        {activeTab === 'leads' && (
+          <div className="p-4 space-y-3">
+            <div className="text-xs text-slate-500">
+              Schools from the sales pipeline shared with you. Fill in Contacted / Interested / Notes / Agent Name on
+              each one.
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {assignedLeads.map(lead => {
+                const isJnv = lead.schoolType === 'JNV';
+                const accent = isJnv ? 'from-sky-400 via-sky-500 to-sky-600' : 'from-purple-400 via-purple-500 to-purple-600';
+                const iconBox = isJnv ? 'from-sky-500 to-sky-700' : 'from-purple-500 to-purple-700';
+                return (
+                  <button
+                    type="button"
+                    key={lead.leadId}
+                    onClick={() => openLead(lead)}
+                    className="group text-left bg-white rounded-2xl border border-slate-200/80 shadow-sm hover:shadow-xl hover:shadow-slate-200/70 hover:-translate-y-0.5 hover:border-slate-300 transition-all duration-200 overflow-hidden cursor-pointer"
+                  >
+                    <div className={`h-1 w-full bg-gradient-to-r ${accent}`} />
+                    <div className="p-3.5 flex flex-col gap-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full uppercase tracking-wide ring-1 ${
+                            isJnv
+                              ? 'bg-gradient-to-r from-sky-50 to-sky-100 text-sky-700 ring-sky-200'
+                              : 'bg-gradient-to-r from-purple-50 to-purple-100 text-purple-700 ring-purple-200'
+                          }`}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full bg-gradient-to-br ${iconBox}`} />
+                          {lead.schoolType}
+                        </span>
+                        <span className="text-[10px] text-slate-400 font-bold flex items-center gap-1 bg-slate-50 px-1.5 py-0.5 rounded-full">
+                          <MapPin className="w-3 h-3" /> {lead.region}
+                        </span>
+                      </div>
+
+                      <div className="flex items-start gap-2.5">
+                        <div className={`shrink-0 w-8 h-8 rounded-lg bg-gradient-to-br ${iconBox} flex items-center justify-center shadow-sm`}>
+                          <Building2 className="w-4 h-4 text-white" />
+                        </div>
+                        <div className="min-w-0 pt-0.5">
+                          <h4 className="font-bold text-sm text-slate-900 leading-snug break-words tracking-tight">{lead.schoolName}</h4>
+                          <p className="text-[11px] text-slate-400 mt-0.5 font-medium truncate">
+                            {lead.district ? `${lead.district}, ` : ''}
+                            {lead.state}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 flex-wrap pt-2.5 border-t border-slate-100">
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-full ring-1 ${
+                            lead.contactStatus === 'CONTACTED'
+                              ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                              : 'bg-slate-50 text-slate-500 ring-slate-200'
+                          }`}
+                        >
+                          {lead.contactStatus === 'CONTACTED' ? <PhoneCall className="w-2.5 h-2.5" /> : <PhoneOff className="w-2.5 h-2.5" />}
+                          {LEAD_CONTACT_LABEL[lead.contactStatus]}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-full ring-1 ${
+                            lead.interestStatus === 'INTERESTED'
+                              ? 'bg-amber-50 text-amber-800 ring-amber-200'
+                              : lead.interestStatus === 'NOT_INTERESTED'
+                              ? 'bg-rose-50 text-rose-700 ring-rose-200'
+                              : 'bg-slate-50 text-slate-500 ring-slate-200'
+                          }`}
+                        >
+                          {lead.interestStatus === 'INTERESTED' ? (
+                            <ThumbsUp className="w-2.5 h-2.5" />
+                          ) : lead.interestStatus === 'NOT_INTERESTED' ? (
+                            <ThumbsDown className="w-2.5 h-2.5" />
+                          ) : (
+                            <HelpCircle className="w-2.5 h-2.5" />
+                          )}
+                          {LEAD_INTEREST_LABEL[lead.interestStatus]}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* Edit a shared school lead */}
+      {selectedLead && (
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="bg-gradient-to-br from-slate-900 to-slate-800 px-5 py-4 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <span
+                  className={`inline-block text-[10px] font-bold px-1.5 py-0.5 rounded uppercase mb-1 ${
+                    selectedLead.schoolType === 'JNV' ? 'bg-sky-500/20 text-sky-300' : 'bg-purple-500/20 text-purple-300'
+                  }`}
+                >
+                  {selectedLead.schoolType}
+                </span>
+                <h3 className="text-white font-bold text-sm leading-snug break-words">{selectedLead.schoolName}</h3>
+                <p className="text-slate-400 text-[11px] mt-0.5">
+                  {selectedLead.region} · {selectedLead.state}
+                  {selectedLead.district ? ` · ${selectedLead.district}` : ''}
+                </p>
+              </div>
+              <button type="button" onClick={() => setSelectedLead(null)} className="text-slate-400 hover:text-white shrink-0">
+                <X className="w-4.5 h-4.5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs max-h-[70vh] overflow-y-auto">
+              {(selectedLead.principalName || selectedLead.contactNumber || selectedLead.email) && (
+                <div className="bg-slate-50 rounded-lg border border-slate-200 p-3 space-y-1.5">
+                  {selectedLead.principalName && <div className="text-slate-700 font-semibold">{selectedLead.principalName}</div>}
+                  {selectedLead.contactNumber && (
+                    <div className="flex items-center gap-1.5 text-slate-700">
+                      <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span className="font-mono">{selectedLead.contactNumber}</span>
+                    </div>
+                  )}
+                  {selectedLead.email && (
+                    <div className="flex items-center gap-1.5 text-slate-700 break-all">
+                      <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>{selectedLead.email}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-slate-600 font-bold mb-1.5">Contacted?</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditContactStatus('NOT_CONTACTED')}
+                    className={`flex items-center justify-center gap-1.5 px-2 py-2 rounded-lg border text-[11px] font-bold transition-colors ${
+                      editContactStatus === 'NOT_CONTACTED' ? 'bg-slate-700 text-white border-slate-700' : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <PhoneOff className="w-3.5 h-3.5" /> Not Contacted
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditContactStatus('CONTACTED')}
+                    className={`flex items-center justify-center gap-1.5 px-2 py-2 rounded-lg border text-[11px] font-bold transition-colors ${
+                      editContactStatus === 'CONTACTED' ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <PhoneCall className="w-3.5 h-3.5" /> Contacted
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-600 font-bold mb-1.5">Interested?</label>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditInterestStatus('UNKNOWN')}
+                    className={`flex items-center justify-center gap-1.5 px-2 py-2 rounded-lg border text-[11px] font-bold transition-colors ${
+                      editInterestStatus === 'UNKNOWN' ? 'bg-slate-500 text-white border-slate-500' : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <HelpCircle className="w-3.5 h-3.5" /> Unknown
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditInterestStatus('INTERESTED')}
+                    className={`flex items-center justify-center gap-1.5 px-2 py-2 rounded-lg border text-[11px] font-bold transition-colors ${
+                      editInterestStatus === 'INTERESTED' ? 'bg-amber-500 text-slate-950 border-amber-500' : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <ThumbsUp className="w-3.5 h-3.5" /> Yes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditInterestStatus('NOT_INTERESTED')}
+                    className={`flex items-center justify-center gap-1.5 px-2 py-2 rounded-lg border text-[11px] font-bold transition-colors ${
+                      editInterestStatus === 'NOT_INTERESTED' ? 'bg-rose-600 text-white border-rose-600' : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <ThumbsDown className="w-3.5 h-3.5" /> No
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-600 font-bold mb-1.5 flex items-center gap-1.5">
+                  <UserCheck className="w-3.5 h-3.5 text-slate-400" /> Agent Name
+                </label>
+                <input
+                  type="text"
+                  value={editAgentName}
+                  onChange={(e) => setEditAgentName(e.target.value)}
+                  placeholder="Who's working this lead?"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-medium focus:outline-none focus:ring-1 focus:ring-amber-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-600 font-bold mb-1.5 flex items-center gap-1.5">
+                  <StickyNote className="w-3.5 h-3.5 text-slate-400" /> Additional Notes
+                </label>
+                <textarea
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  rows={3}
+                  placeholder="Call notes, best time to reach, follow-up date..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-medium resize-none focus:outline-none focus:ring-1 focus:ring-amber-500"
+                />
+              </div>
+
+              {leadSaveError && <p className="text-rose-600 font-semibold">{leadSaveError}</p>}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-100 flex items-center justify-end gap-2 bg-slate-50">
+              <button
+                type="button"
+                onClick={() => setSelectedLead(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 font-semibold hover:bg-white transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveLead}
+                disabled={isSavingLead}
+                className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold shadow-sm disabled:opacity-50 transition-colors"
+              >
+                {isSavingLead ? 'Saving...' : 'Save'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

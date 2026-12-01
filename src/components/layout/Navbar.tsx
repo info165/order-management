@@ -17,7 +17,8 @@ import {
   FileEdit,
   Shield,
   Lock,
-  Boxes
+  Boxes,
+  Target
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import funscholarLogo from '../../assets/funscholar-logo.png';
@@ -50,7 +51,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onToggleNotifications,
   onNavigateToCB
 }) => {
-  const { currentUser, activeRole, logout } = useAuth();
+  const { currentUser, activeRole, isSuperAdmin, logout } = useAuth();
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
 
@@ -388,7 +389,20 @@ export const Navbar: React.FC<NavbarProps> = ({
                       <Building className="w-4 h-4 text-sky-400" />
                       <span>School Registry</span>
                     </button>
-  
+
+                    {isSuperAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => handleMenuSelect('schoolDatabase')}
+                        className={`w-full text-left px-3 py-2 flex items-center gap-2.5 hover:bg-slate-800 transition-colors ${
+                          activeSection === 'schoolDatabase' ? 'text-amber-400 font-bold bg-slate-800/60' : 'text-slate-200'
+                        }`}
+                      >
+                        <Target className="w-4 h-4 text-amber-400" />
+                        <span>School Database</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => handleMenuSelect('products')}

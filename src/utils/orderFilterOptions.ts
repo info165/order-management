@@ -20,6 +20,52 @@ export function schoolOptionsFrom(orders: Order[]): FilterOption[] {
     .sort(byLabel);
 }
 
+// Orders were typed up by hand over time, so the same state shows up as
+// "Assam", "ASSAM", "assam", or with stray extra spaces - all meaning the
+// same place. This key treats those as one state for filtering, WITHOUT
+// touching the actual stored value on any order (purely how the State
+// filter reads what's already there).
+export function normalizeStateKey(state: string): string {
+  return state.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function stateOptionsFrom(orders: Order[]): FilterOption[] {
+  // One entry per normalized state, but displayed using whichever exact
+  // spelling/casing is most common among its orders (a tie goes to
+  // whichever sorts first), so the dropdown shows a real-looking label
+  // instead of a forced Title Case that could mangle something like
+  // "NCT of Delhi".
+  const variantCounts = new Map<string, Map<string, number>>();
+  orders.forEach(o => {
+    const trimmed = o.state?.trim();
+    if (!trimmed) return;
+    const key = normalizeStateKey(trimmed);
+    const variants = variantCounts.get(key) || new Map<string, number>();
+    // Trimmed (not the raw value) so "Assam" and " Assam " count as the
+    // same variant and a stray leading/trailing space can never end up
+    // as the displayed label.
+    variants.set(trimmed, (variants.get(trimmed) || 0) + 1);
+    variantCounts.set(key, variants);
+  });
+
+  return Array.from(variantCounts.entries())
+    .map(([key, variants]) => {
+      let label = key;
+      let best = -1;
+      Array.from(variants.entries())
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .forEach(([variant, count]) => {
+          if (count > best) {
+            best = count;
+            label = variant;
+          }
+        });
+      const count = Array.from(variants.values()).reduce((sum, n) => sum + n, 0);
+      return { value: key, label, count };
+    })
+    .sort(byLabel);
+}
+
 export function categoryOptionsFrom(orders: Order[]): FilterOption[] {
   const counts = new Map<string, number>();
   orders.forEach(o => {

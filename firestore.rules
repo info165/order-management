@@ -210,6 +210,31 @@ service cloud.firestore {
       allow read, write: if isSuperAdmin();
     }
 
+    // ORDER NOTES - free-text internal notes against an order, kept
+    // separate from the order document itself. Same role pattern as
+    // DOCUMENTS above: any ops-facing staff can read/add/edit a note,
+    // only Admin/Ops can delete one. Never readable/writable by Partners.
+    match /orderNotes/{noteId} {
+      allow read: if isSignedIn() && (isAdminOrOps() || isAccounts() || isDispatch());
+      allow create, update: if isAdminOrOps() || isAccounts() || isDispatch();
+      allow delete: if isAdminOrOps();
+    }
+
+    // SCHOOL DATABASE (Sales Pipeline) - cold-calling target list, completely
+    // separate from the SCHOOLS MASTER above. Super Admin only can read/write
+    // everything (Admin/Ops/Accounts/Dispatch have no access here). A Partner
+    // can read ONLY a lead explicitly assigned to them (assignedAgentId set
+    // by Super Admin via "Assign to Partner"), and can update ONLY the four
+    // pipeline fields on it - never the assignment itself, never
+    // internalNotes, never the school's identity fields from the PDF import.
+    match /schoolLeads/{leadId} {
+      allow read: if isSuperAdmin() || (isAgent() && resource.data.assignedAgentId == userAgentId());
+      allow create, delete: if isSuperAdmin();
+      allow update: if isSuperAdmin() ||
+        (isAgent() && resource.data.assignedAgentId == userAgentId() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['contactStatus', 'interestStatus', 'notes', 'agentName', 'updatedAt', 'updatedBy']));
+    }
+
     // Default catch-all rule
     match /{document=**} {
       allow read, write: if false;
