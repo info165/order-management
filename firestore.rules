@@ -232,7 +232,7 @@ service cloud.firestore {
       allow create, delete: if isSuperAdmin();
       allow update: if isSuperAdmin() ||
         (isAgent() && resource.data.assignedAgentId == userAgentId() &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['contactStatus', 'interestStatus', 'notes', 'agentName', 'updatedAt', 'updatedBy']));
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['contactStatus', 'contactedDate', 'interestStatus', 'notes', 'agentName', 'followUpDate', 'updatedAt', 'updatedBy']));
     }
 
     // Default catch-all rule

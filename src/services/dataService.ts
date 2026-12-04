@@ -6222,7 +6222,7 @@ function slugifyLeadId(region: string, schoolType: string, schoolName: string): 
 // card edit can never corrupt the source data.
 export async function updateSchoolLead(
   leadId: string,
-  updates: Partial<Pick<SchoolLead, 'contactStatus' | 'interestStatus' | 'notes' | 'agentName'>>,
+  updates: Partial<Pick<SchoolLead, 'contactStatus' | 'contactedDate' | 'interestStatus' | 'notes' | 'agentName' | 'followUpDate'>>,
   user: UserProfile
 ): Promise<SchoolLead> {
   const idx = memorySchoolLeads.findIndex(l => l.leadId === leadId);

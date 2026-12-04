@@ -15,12 +15,13 @@ import {
   Phone,
   StickyNote,
   UserCheck,
-  Building2,
   ChevronDown,
   CheckSquare,
   Square,
   Users,
-  Lock
+  Lock,
+  Calendar,
+  ExternalLink
 } from 'lucide-react';
 import { SchoolLead, UserProfile, LeadContactStatus, LeadInterestStatus, Agent } from '../../types';
 import {
@@ -31,6 +32,7 @@ import {
   importSchoolLeads,
   getAgents
 } from '../../services/dataService';
+import { buildGoogleCalendarUrl } from '../../utils/googleCalendar';
 
 interface SchoolDatabasePageProps {
   currentUser: UserProfile;
@@ -77,9 +79,11 @@ export const SchoolDatabasePage: React.FC<SchoolDatabasePageProps> = ({ currentU
 
   const [selectedLead, setSelectedLead] = useState<SchoolLead | null>(null);
   const [editContactStatus, setEditContactStatus] = useState<LeadContactStatus>('NOT_CONTACTED');
+  const [editContactedDate, setEditContactedDate] = useState('');
   const [editInterestStatus, setEditInterestStatus] = useState<LeadInterestStatus>('UNKNOWN');
   const [editNotes, setEditNotes] = useState('');
   const [editAgentName, setEditAgentName] = useState('');
+  const [editFollowUpDate, setEditFollowUpDate] = useState('');
   const [editInternalNotes, setEditInternalNotes] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -147,9 +151,11 @@ export const SchoolDatabasePage: React.FC<SchoolDatabasePageProps> = ({ currentU
   const openLead = (lead: SchoolLead) => {
     setSelectedLead(lead);
     setEditContactStatus(lead.contactStatus);
+    setEditContactedDate(lead.contactedDate || '');
     setEditInterestStatus(lead.interestStatus);
     setEditNotes(lead.notes || '');
     setEditAgentName(lead.agentName || '');
+    setEditFollowUpDate(lead.followUpDate || '');
     setEditInternalNotes(lead.internalNotes || '');
     setSaveError(null);
   };
@@ -165,9 +171,11 @@ export const SchoolDatabasePage: React.FC<SchoolDatabasePageProps> = ({ currentU
         selectedLead.leadId,
         {
           contactStatus: editContactStatus,
+          contactedDate: editContactedDate || undefined,
           interestStatus: editInterestStatus,
           notes: editNotes.trim() || undefined,
-          agentName: editAgentName.trim() || undefined
+          agentName: editAgentName.trim() || undefined,
+          followUpDate: editFollowUpDate || undefined
         },
         currentUser
       );
@@ -438,16 +446,155 @@ export const SchoolDatabasePage: React.FC<SchoolDatabasePageProps> = ({ currentU
           <p className="text-slate-500 text-sm font-semibold">No schools match these filters.</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-          {filteredLeads.map(lead => (
-            <LeadCard
-              key={lead.leadId}
-              lead={lead}
-              selectMode={selectMode}
-              selected={selectedIds.has(lead.leadId)}
-              onClick={() => (selectMode ? toggleSelected(lead.leadId) : openLead(lead))}
-            />
-          ))}
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs table-fixed">
+              <colgroup>
+                {selectMode && <col className="w-9" />}
+                <col style={{ width: '26%' }} />
+                <col style={{ width: '8%' }} />
+                <col style={{ width: '12%' }} />
+                <col style={{ width: '14%' }} />
+                <col style={{ width: '14%' }} />
+                <col style={{ width: '12%' }} />
+                <col style={{ width: '14%' }} />
+              </colgroup>
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200">
+                  {selectMode && <th className="px-3 py-2.5" />}
+                  <th className="text-left px-3 py-2.5 font-bold text-slate-500 uppercase tracking-wide text-[10px]">School</th>
+                  <th className="text-left px-3 py-2.5 font-bold text-slate-500 uppercase tracking-wide text-[10px]">Type</th>
+                  <th className="text-left px-3 py-2.5 font-bold text-slate-500 uppercase tracking-wide text-[10px]">Region</th>
+                  <th className="text-left px-3 py-2.5 font-bold text-slate-500 uppercase tracking-wide text-[10px]">Contacted</th>
+                  <th className="text-left px-3 py-2.5 font-bold text-slate-500 uppercase tracking-wide text-[10px]">Interested</th>
+                  <th className="text-left px-3 py-2.5 font-bold text-slate-500 uppercase tracking-wide text-[10px]">Follow-up</th>
+                  <th className="text-left px-3 py-2.5 font-bold text-slate-500 uppercase tracking-wide text-[10px]">Agent / Partner</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredLeads.map(lead => {
+                  const isJnv = lead.schoolType === 'JNV';
+                  const selected = selectedIds.has(lead.leadId);
+                  return (
+                    <tr
+                      key={lead.leadId}
+                      onClick={() => (selectMode ? toggleSelected(lead.leadId) : openLead(lead))}
+                      className={`cursor-pointer transition-colors ${selected ? 'bg-indigo-50' : 'hover:bg-slate-50'}`}
+                    >
+                      {selectMode && (
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`w-4.5 h-4.5 rounded-full border flex items-center justify-center shrink-0 ${
+                              selected ? 'bg-indigo-600 border-indigo-600 text-white' : 'bg-white border-slate-300'
+                            }`}
+                          >
+                            {selected && <CheckSquare className="w-3 h-3" />}
+                          </span>
+                        </td>
+                      )}
+                      <td className="px-3 py-2.5 max-w-[260px]">
+                        <div className="font-bold text-slate-900 leading-snug break-words">{lead.schoolName}</div>
+                        <div className="text-[10.5px] text-slate-400 font-medium truncate">
+                          {lead.state}
+                          {lead.district ? `, ${lead.district}` : ''}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full uppercase tracking-wide ring-1 ${
+                            isJnv
+                              ? 'bg-gradient-to-r from-sky-50 to-sky-100 text-sky-700 ring-sky-200'
+                              : 'bg-gradient-to-r from-purple-50 to-purple-100 text-purple-700 ring-purple-200'
+                          }`}
+                        >
+                          {lead.schoolType}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span className="inline-flex items-center gap-1 text-[10.5px] font-bold text-slate-500">
+                          <MapPin className="w-3 h-3 text-slate-400" /> {lead.region}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-full ring-1 whitespace-nowrap ${
+                            lead.contactStatus === 'CONTACTED'
+                              ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                              : 'bg-slate-50 text-slate-500 ring-slate-200'
+                          }`}
+                        >
+                          {lead.contactStatus === 'CONTACTED' ? (
+                            <PhoneCall className="w-2.5 h-2.5" />
+                          ) : (
+                            <PhoneOff className="w-2.5 h-2.5" />
+                          )}
+                          {CONTACT_LABEL[lead.contactStatus]}
+                        </span>
+                        {lead.contactedDate && (
+                          <div className="text-[10px] text-slate-400 font-medium mt-1">
+                            {new Date(lead.contactedDate + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-full ring-1 whitespace-nowrap ${
+                            lead.interestStatus === 'INTERESTED'
+                              ? 'bg-amber-50 text-amber-800 ring-amber-200'
+                              : lead.interestStatus === 'NOT_INTERESTED'
+                              ? 'bg-rose-50 text-rose-700 ring-rose-200'
+                              : 'bg-slate-50 text-slate-500 ring-slate-200'
+                          }`}
+                        >
+                          {lead.interestStatus === 'INTERESTED' ? (
+                            <ThumbsUp className="w-2.5 h-2.5" />
+                          ) : lead.interestStatus === 'NOT_INTERESTED' ? (
+                            <ThumbsDown className="w-2.5 h-2.5" />
+                          ) : (
+                            <HelpCircle className="w-2.5 h-2.5" />
+                          )}
+                          {INTEREST_LABEL[lead.interestStatus]}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {lead.followUpDate ? (
+                          <span
+                            className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-full ring-1 whitespace-nowrap ${
+                              lead.followUpDate < new Date().toISOString().slice(0, 10)
+                                ? 'bg-rose-50 text-rose-700 ring-rose-200'
+                                : 'bg-sky-50 text-sky-700 ring-sky-200'
+                            }`}
+                          >
+                            <Calendar className="w-2.5 h-2.5" />
+                            {new Date(lead.followUpDate + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                          </span>
+                        ) : (
+                          <span className="text-slate-300 text-[10.5px] font-medium">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {lead.agentName && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-full bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200 whitespace-nowrap">
+                              <UserCheck className="w-2.5 h-2.5" /> {lead.agentName}
+                            </span>
+                          )}
+                          {lead.assignedAgentName && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-full bg-gradient-to-r from-violet-600 to-violet-700 text-white shadow-sm whitespace-nowrap">
+                              <Users className="w-2.5 h-2.5" /> {lead.assignedAgentName}
+                            </span>
+                          )}
+                          {!lead.agentName && !lead.assignedAgentName && (
+                            <span className="text-slate-300 text-[10.5px] font-medium">—</span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -585,6 +732,16 @@ export const SchoolDatabasePage: React.FC<SchoolDatabasePageProps> = ({ currentU
                     disabled={!canEdit}
                   />
                 </div>
+                <div className="mt-2">
+                  <label className="block text-slate-500 font-semibold text-[10.5px] mb-1">Date Contacted</label>
+                  <input
+                    type="date"
+                    value={editContactedDate}
+                    onChange={(e) => setEditContactedDate(e.target.value)}
+                    disabled={!canEdit}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-medium disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                  />
+                </div>
               </div>
 
               <div>
@@ -629,6 +786,36 @@ export const SchoolDatabasePage: React.FC<SchoolDatabasePageProps> = ({ currentU
                   placeholder="Who's working this lead?"
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 font-medium disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:ring-1 focus:ring-amber-500"
                 />
+              </div>
+
+              <div>
+                <label className="block text-slate-600 font-bold mb-1.5 flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-slate-400" /> Follow-up Date
+                </label>
+                <input
+                  type="date"
+                  value={editFollowUpDate}
+                  onChange={(e) => setEditFollowUpDate(e.target.value)}
+                  disabled={!canEdit}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-medium disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                />
+                {editFollowUpDate && (
+                  <a
+                    href={buildGoogleCalendarUrl({
+                      title: `Follow up: ${selectedLead.schoolName}`,
+                      date: editFollowUpDate,
+                      details: `Follow-up call for ${selectedLead.schoolName} (${selectedLead.schoolType}, ${selectedLead.region}).`,
+                      location: `${selectedLead.state}${selectedLead.district ? `, ${selectedLead.district}` : ''}`
+                    })}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-2 w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-sky-500 via-blue-600 to-blue-700 text-white text-xs font-bold shadow-md shadow-blue-500/25 ring-1 ring-blue-700/20 hover:shadow-lg hover:shadow-blue-500/35 hover:-translate-y-0.5 transition-all duration-200"
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    Add to Google Calendar
+                    <ExternalLink className="w-3 h-3 opacity-70" />
+                  </a>
+                )}
               </div>
 
               <div>
@@ -733,114 +920,3 @@ const ToggleButton: React.FC<{
     {label}
   </button>
 );
-
-const LeadCard: React.FC<{ lead: SchoolLead; selectMode: boolean; selected: boolean; onClick: () => void }> = ({
-  lead,
-  selectMode,
-  selected,
-  onClick
-}) => {
-  const isJnv = lead.schoolType === 'JNV';
-  const accent = isJnv ? 'from-sky-400 via-sky-500 to-sky-600' : 'from-purple-400 via-purple-500 to-purple-600';
-  const iconBox = isJnv ? 'from-sky-500 to-sky-700' : 'from-purple-500 to-purple-700';
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`group relative text-left bg-white rounded-2xl border overflow-hidden transition-all duration-200 flex flex-col cursor-pointer ${
-        selectMode && selected
-          ? 'border-indigo-300 ring-2 ring-indigo-200 shadow-lg shadow-indigo-100'
-          : 'border-slate-200/80 shadow-sm hover:shadow-xl hover:shadow-slate-200/70 hover:-translate-y-0.5 hover:border-slate-300'
-      }`}
-    >
-      {/* Top accent strip - type color */}
-      <div className={`h-1 w-full bg-gradient-to-r ${accent}`} />
-
-      <div className="p-3.5 flex flex-col gap-2.5 flex-1">
-        <div className="flex items-start justify-between gap-2">
-          <span
-            className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full uppercase tracking-wide ring-1 ${
-              isJnv
-                ? 'bg-gradient-to-r from-sky-50 to-sky-100 text-sky-700 ring-sky-200'
-                : 'bg-gradient-to-r from-purple-50 to-purple-100 text-purple-700 ring-purple-200'
-            }`}
-          >
-            <span className={`w-1.5 h-1.5 rounded-full bg-gradient-to-br ${iconBox}`} />
-            {lead.schoolType}
-          </span>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[10px] text-slate-400 font-bold flex items-center gap-1 bg-slate-50 px-1.5 py-0.5 rounded-full">
-              <MapPin className="w-3 h-3" /> {lead.region}
-            </span>
-            {selectMode && (
-              <span
-                className={`w-5 h-5 rounded-full border flex items-center justify-center shadow-sm transition-colors shrink-0 ${
-                  selected
-                    ? 'bg-gradient-to-br from-indigo-500 to-indigo-700 border-indigo-700 text-white'
-                    : 'bg-white border-slate-300 group-hover:border-indigo-300'
-                }`}
-              >
-                {selected && <CheckSquare className="w-3.5 h-3.5" />}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="flex items-start gap-2.5">
-          <div className={`shrink-0 w-8 h-8 rounded-lg bg-gradient-to-br ${iconBox} flex items-center justify-center shadow-sm`}>
-            <Building2 className="w-4 h-4 text-white" />
-          </div>
-          <div className="min-w-0 pt-0.5">
-            <h4 className="font-bold text-sm text-slate-900 leading-snug break-words tracking-tight">{lead.schoolName}</h4>
-            <p className="text-[11px] text-slate-400 mt-0.5 font-medium truncate">
-              {lead.state}
-              {lead.district ? `, ${lead.district}` : ''}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1.5 flex-wrap mt-auto pt-2.5 border-t border-slate-100">
-          <span
-            className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-full ring-1 ${
-              lead.contactStatus === 'CONTACTED'
-                ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
-                : 'bg-slate-50 text-slate-500 ring-slate-200'
-            }`}
-          >
-            {lead.contactStatus === 'CONTACTED' ? <PhoneCall className="w-2.5 h-2.5" /> : <PhoneOff className="w-2.5 h-2.5" />}
-            {CONTACT_LABEL[lead.contactStatus]}
-          </span>
-          <span
-            className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-full ring-1 ${
-              lead.interestStatus === 'INTERESTED'
-                ? 'bg-amber-50 text-amber-800 ring-amber-200'
-                : lead.interestStatus === 'NOT_INTERESTED'
-                ? 'bg-rose-50 text-rose-700 ring-rose-200'
-                : 'bg-slate-50 text-slate-500 ring-slate-200'
-            }`}
-          >
-            {lead.interestStatus === 'INTERESTED' ? (
-              <ThumbsUp className="w-2.5 h-2.5" />
-            ) : lead.interestStatus === 'NOT_INTERESTED' ? (
-              <ThumbsDown className="w-2.5 h-2.5" />
-            ) : (
-              <HelpCircle className="w-2.5 h-2.5" />
-            )}
-            {INTEREST_LABEL[lead.interestStatus]}
-          </span>
-          {lead.agentName && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-full bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200">
-              <UserCheck className="w-2.5 h-2.5" /> {lead.agentName}
-            </span>
-          )}
-          {lead.assignedAgentName && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-full bg-gradient-to-r from-violet-600 to-violet-700 text-white shadow-sm">
-              <Users className="w-2.5 h-2.5" /> Shared with {lead.assignedAgentName}
-            </span>
-          )}
-        </div>
-      </div>
-    </button>
-  );
-};

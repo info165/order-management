@@ -561,9 +561,14 @@ export interface SchoolLead {
   // below this line is editable from the card; everything above comes
   // from the source PDF import and is never touched by a card edit.
   contactStatus: LeadContactStatus;
+  // Date (YYYY-MM-DD) the school was actually contacted - manually entered,
+  // never auto-stamped, so it can be backfilled/corrected freely.
+  contactedDate?: string;
   interestStatus: LeadInterestStatus;
   notes?: string;
   agentName?: string;
+  // Date (YYYY-MM-DD) to follow up with this school next.
+  followUpDate?: string;
   // Which Partner (if any) this lead is shared with - set only by Admin/Ops
   // via the bulk "Assign to Partner" action. The assigned partner can then
   // see this one lead (and only this one) in their own portal, and can edit
